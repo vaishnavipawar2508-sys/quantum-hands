@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QUANTUM HANDS</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 100%; height: 100%;
+    background: #000;
+    overflow: hidden;
+    font-family: monospace;
+  }
+
+  #cam {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+  }
+
+  #fx {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    mix-blend-mode: screen;
+    pointer-events: none;
+  }
+
+  #hud {
+    position: fixed;
+    top: 18px; left: 20px;
+    color: #66cc99;
+    opacity: 0.5;
+    font-size: 13px;
+    letter-spacing: 1px;
+    text-shadow: 0 0 4px #0a3;
+    pointer-events: none;
+    z-index: 10;
+  }
+
+  #start {
+    position: fixed; inset: 0;
+    background: radial-gradient(ellipse at center, #101030 0%, #000 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 20;
+  }
+
+  #activate {
+    background: transparent;
+    border: 1px solid #0ff;
+    color: #0ff;
+    font-family: monospace;
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 2px;
+    padding: 16px 36px;
+    cursor: pointer;
+    box-shadow:
+      0 0 8px #0ff,
+      inset 0 0 8px rgba(0,255,255,0.15);
+    transition: box-shadow 0.2s;
+  }
+
+  #activate:hover {
+    box-shadow:
+      0 0 24px #0ff,
+      0 0 48px rgba(0,255,255,0.4),
+      inset 0 0 20px rgba(0,255,255,0.3);
+  }
+</style>
+</head>
+<body>
+
+<video id="cam" playsinline muted></video>
+<canvas id="fx"></canvas>
+<div id="hud">QUANTUM HANDS // move your hands</div>
+
+<div id="start">
+  <button id="activate">Activate Camera</button>
+</div>
+
+<script type="module">
+  import {
+    HandLandmarker,
+    FilesetResolver
+  } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+  const cam    = document.getElementById('cam');
+  const fx     = document.getElementById('fx');
+  const ctx    = fx.getContext('2d');
+  const startEl = document.getElementById('start');
+  const btn    = document.getElementById('activate');
+
+  const EDGES = [
+    [0,1],[1,2],[2,3],[3,4],
+    [0,5],[5,6],[6,7],[7,8],
+    [5,9],[9,10],[10,11],[11,12],
+    [9,13],[13,14],[14,15],[15,16],
+    [13,17],[17,18],[18,19],[19,20],
+    [0,17]
+  ];
+  const TIPS = [4, 8, 12, 16, 20];
+
+  function resize() {
+    fx.width  = window.innerWidth;
+    fx.height = window.innerHeight;
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  let landmarker = null;
+  let lastResults = null;
+  let t = 0;
+
+  async function initMediaPipe() {
+    const vision = await FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+    );
+    landmarker = await HandLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+        delegate: "GPU"
+      },
+      runningMode: "VIDEO",
+      numHands: 2
+    });
+  }
+
+  btn.addEventListener('click', async () => {
+    startEl.remove();
+    await initMediaPipe();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: 1280, height: 720, facingMode: 'user' },
+      audio: false
+    });
+    cam.srcObject = stream;
+    await cam.play();
+    requestAnimationFrame(loop);
+  });
+
+  function dist(a, b) {
+    const dx = a.x - b.x, dy = a.y - b.y;
+    return Math.sqrt(dx*dx + dy*dy);
+  }
+
+  function loop() {
+    t += 0.016;
+    requestAnimationFrame(loop);
+
+    const W = fx.width, H = fx.height;
+
+    // Fade trails
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'lighter';
+
+    if (landmarker && cam.readyState >= 2) {
+      lastResults = landmarker.detectForVideo(cam, performance.now());
+    }
+
+    if (!lastResults || !lastResults.landmarks || lastResults.landmarks.length === 0) return;
+
+    const hands = lastResults.landmarks;
+    const allTips = [];
+
+    for (let hi = 0; hi < hands.length; hi++) {
+      const lm = hands[hi];
+      const hue = hi === 0 ? 130 : 90;
+
+      // Map landmarks to canvas coords (mirrored)
+      const pts = lm.map(p => ({
+        x: (1 - p.x) * W,
+        y: p.y * H
+      }));
+
+      // Skeleton edges — 3 passes
+      for (const [a, b] of EDGES) {
+        const pa = pts[a], pb = pts[b];
+        ctx.lineCap = 'round';
+
+        ctx.strokeStyle = `hsla(${hue},70%,40%,0.08)`;
+        ctx.lineWidth = 18;
+        ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+
+        ctx.strokeStyle = `hsla(${hue},70%,45%,0.2)`;
+        ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+
+        ctx.strokeStyle = `hsla(${hue},60%,55%,0.5)`;
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+      }
+
+      // Joints
+      ctx.fillStyle = `hsla(${hue},60%,50%,0.5)`;
+      for (const p of pts) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Fingertip glow orbs
+      for (const ti of TIPS) {
+        const p = pts[ti];
+        const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, 32);
+        grad.addColorStop(0,   `hsla(${hue},60%,55%,0.45)`);
+        grad.addColorStop(0.5, `hsla(${hue},70%,40%,0.2)`);
+        grad.addColorStop(1,   `hsla(${hue},70%,30%,0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 32, 0, Math.PI * 2);
+        ctx.fill();
+        allTips.push(p);
+      }
+
+      // Glitchy dots — 14 per hand
+      for (let d = 0; d < 14; d++) {
+        const anchor = pts[Math.floor(Math.random() * 21)];
+        const angle  = Math.random() * Math.PI * 2;
+        const r      = 8 + Math.random() * 70;
+        const gx     = Math.round(anchor.x + Math.cos(angle) * r);
+        const gy     = Math.round(anchor.y + Math.sin(angle) * r);
+        const rv     = Math.random();
+        const sz     = rv < 0.15 ? 3 : rv < 0.65 ? 2 : 1;
+        const dh     = hue + (Math.random() * 30 - 15);
+        const dl     = 40 + Math.random() * 25;
+        const da     = 0.3 + Math.random() * 0.4;
+        ctx.fillStyle = `hsla(${dh},60%,${dl}%,${da})`;
+        ctx.fillRect(gx, gy, sz, sz % 2 === 0 ? sz : 3);
+      }
+
+      // Pinch detection — electric arc between tip4 and tip8
+      const p4 = pts[4], p8 = pts[8];
+      if (dist(p4, p8) < 50) {
+        ctx.strokeStyle = `hsla(${hue},60%,55%,0.5)`;
+        ctx.lineWidth = 1.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p4.x, p4.y);
+        const segs = 8;
+        for (let s = 1; s <= segs; s++) {
+          const frac = s / segs;
+          const mx = p4.x + (p8.x - p4.x) * frac + (Math.random() * 20 - 10);
+          const my = p4.y + (p8.y - p4.y) * frac + (Math.random() * 20 - 10);
+          ctx.lineTo(mx, my);
+        }
+        ctx.lineTo(p8.x, p8.y);
+        ctx.stroke();
+      }
+    }
+
+    // Inter-hand ribbons
+    if (allTips.length >= 10) {
+      for (let i = 0; i < 5; i++) {
+        const A = allTips[i];
+        const B = allTips[i + 5];
+
+        // Outer glow
+        ctx.strokeStyle = `hsla(${110 + Math.sin(t + i) * 30},85%,55%,0.18)`;
+        ctx.lineWidth = 8;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+
+        // Glitchy core — 14 sub-segments
+        const segs = 14;
+        for (let s = 0; s < segs; s++) {
+          if (Math.random() < 0.22) continue;
+          const f0 = s / segs, f1 = (s + 1) / segs;
+          const x0 = A.x + (B.x - A.x) * f0 + (Math.random() * 6 - 3);
+          const y0 = A.y + (B.y - A.y) * f0 + (Math.random() * 6 - 3);
+          const x1 = A.x + (B.x - A.x) * f1 + (Math.random() * 6 - 3);
+          const y1 = A.y + (B.y - A.y) * f1 + (Math.random() * 6 - 3);
+          const rh = 110 + Math.random() * 30 - 10;
+          const rl = 65 + Math.random() * 25;
+          const ra = 0.75 + Math.random() * 0.25;
+          ctx.strokeStyle = `hsla(${rh},95%,${rl}%,${ra})`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        }
+
+        // Chromatic ghost — 25% chance
+        if (Math.random() < 0.25) {
+          const ox = Math.random() * 6 - 3;
+          const gh = 60 + Math.random() * 30;
+          ctx.strokeStyle = `hsla(${gh},95%,70%,0.55)`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(A.x + ox, A.y);
+          ctx.lineTo(B.x + ox, B.y);
+          ctx.stroke();
+        }
+      }
+    }
+  }
+</script>
+</body>
+</html>
